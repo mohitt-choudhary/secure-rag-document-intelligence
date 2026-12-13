@@ -168,6 +168,7 @@ class GeminiLLMProvider(LLMProvider):
         *,
         api_key: str,
         model_name: str = "gemini-2.5-flash",
+        max_output_tokens: int = 1024,
         timeout_seconds: float = 30.0,
         max_retries: int = 2,
     ) -> None:
@@ -177,6 +178,7 @@ class GeminiLLMProvider(LLMProvider):
 
         self.provider_name = "gemini"
         self.model_name = model_name
+        self.max_output_tokens = max_output_tokens
         self.max_retries = max_retries
         self.client = genai.Client(api_key=api_key, http_options={"timeout": int(timeout_seconds * 1000)})
 
@@ -190,6 +192,7 @@ class GeminiLLMProvider(LLMProvider):
                 config=types.GenerateContentConfig(
                     system_instruction=system_prompt,
                     temperature=0.1,
+                    max_output_tokens=self.max_output_tokens,
                     response_mime_type="application/json",
                 ),
             )

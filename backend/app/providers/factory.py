@@ -63,6 +63,7 @@ def create_llm_provider(settings: Settings | None = None) -> LLMProvider:
         return GeminiLLMProvider(
             api_key=cfg.llm_api_key,
             model_name=cfg.llm_model,
+            max_output_tokens=cfg.llm_max_output_tokens,
             timeout_seconds=cfg.llm_timeout_seconds,
             max_retries=cfg.llm_max_retries,
         )

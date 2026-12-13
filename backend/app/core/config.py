@@ -85,8 +85,9 @@ class Settings(BaseSettings):
     llm_provider: Literal["gemini", "openai", "ollama", "mock"] = "gemini"
     llm_api_key: str = ""
     llm_model: str = "gemini-2.5-flash"
-    llm_timeout_seconds: float = Field(default=60.0, gt=0.0, le=300.0)
-    llm_max_retries: int = Field(default=2, ge=0, le=5)
+    llm_max_output_tokens: int = Field(default=1024, ge=128, le=8192)
+    llm_timeout_seconds: float = Field(default=40.0, gt=0.0, le=300.0)
+    llm_max_retries: int = Field(default=1, ge=0, le=5)
 
     # Local Ollama Configuration
     ollama_base_url: str = "http://127.0.0.1:11434"
