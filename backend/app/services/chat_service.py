@@ -1,6 +1,7 @@
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import NotFoundError, ValidationError
+from app.core.logging import get_logger
 from app.models.chat import ChatMessage
 from app.models.document import DocumentStatus
 from app.models.user import User
@@ -16,6 +17,8 @@ from app.schemas.chat import (
     ChatTurnResponse,
     SourceReference,
 )
+
+logger = get_logger(__name__)
 
 
 class ChatService:
@@ -94,6 +97,44 @@ class ChatService:
                 raise ValidationError(
                     "Document was indexed with a different embedding model/dimension; please re-upload it."
                 )
+            indexed_chunks = self.rag_pipeline.vector_store.count_document_chunks(
+                user_id=user.id,
+                document_id=doc.id,
+            )
+            if indexed_chunks == 0:
+                logger.warning(
+                    "Chat blocked due to missing vector index user=%s document=%s db_chunks=%d indexed_chunks=0",
+                    user.id,
+                    doc.id,
+                    doc.chunk_count,
+                )
+                raise ValidationError(
+                    "Vector embeddings for this document are missing from storage. "
+                    "Please re-upload the PDF to reindex it."
+                )
+        else:
+            completed_docs = self.doc_repo.list_for_user(
+                user.id,
+                status=DocumentStatus.COMPLETED.value,
+            )
+            if completed_docs:
+                total_indexed = sum(
+                    self.rag_pipeline.vector_store.count_document_chunks(
+                        user_id=user.id,
+                        document_id=d.id,
+                    )
+                    for d in completed_docs
+                )
+                if total_indexed == 0:
+                    logger.warning(
+                        "Chat blocked due to missing vector index across completed docs user=%s docs=%d indexed_chunks=0",
+                        user.id,
+                        len(completed_docs),
+                    )
+                    raise ValidationError(
+                        "Vector embeddings for your completed documents are missing from storage. "
+                        "Please re-upload your PDF(s) to reindex them."
+                    )
 
         rag_result = self.rag_pipeline.answer_question(
             user_id=user.id,

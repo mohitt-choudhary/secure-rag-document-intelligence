@@ -12,6 +12,8 @@ class DocumentResponse(BaseModel):
     file_size: int
     page_count: int
     chunk_count: int
+    vectors_indexed: bool = True
+    indexed_chunk_count: int | None = None
     status: str
     error_message: str | None = None
     embedding_provider: str | None = None
@@ -27,6 +29,8 @@ class DocumentStatusResponse(BaseModel):
     status: str
     page_count: int
     chunk_count: int
+    vectors_indexed: bool = True
+    indexed_chunk_count: int | None = None
     error_message: str | None = None
     processed_at: datetime | None = None
 
