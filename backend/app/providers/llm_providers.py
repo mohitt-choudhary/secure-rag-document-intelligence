@@ -112,7 +112,7 @@ class OllamaLLMProvider(LLMProvider):
             ],
             "stream": False,
             "format": "json",
-            "options": {"temperature": 0.1},
+            "options": {"temperature": 0.0},
         }
 
         def _call() -> str:

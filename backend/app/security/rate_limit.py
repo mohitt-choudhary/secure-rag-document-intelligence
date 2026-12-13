@@ -69,13 +69,22 @@ class SlidingWindowRateLimiter:
 rate_limiter = SlidingWindowRateLimiter()
 
 
+_TRUSTED_LOOPBACK_PEERS = frozenset({"127.0.0.1", "::1"})
+
+
 def extract_client_ip(request: Request, *, trust_proxy_headers: bool) -> str:
-    """Resolve client IP without trusting spoofable X-Forwarded-For unless explicitly enabled."""
-    if trust_proxy_headers:
-        forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-        if forwarded:
-            return forwarded
-    return request.client.host if request.client else "unknown"
+    """Resolve client IP, trusting forwarding headers only from loopback proxies when enabled."""
+    peer_host = request.client.host if request.client else "unknown"
+    if trust_proxy_headers and peer_host in _TRUSTED_LOOPBACK_PEERS:
+        cf_ip = request.headers.get("cf-connecting-ip", "").strip()
+        if cf_ip:
+            return cf_ip
+        forwarded = request.headers.get("x-forwarded-for", "")
+        parts = [part.strip() for part in forwarded.split(",") if part.strip()]
+        if parts:
+            # Prefer the rightmost proxy-appended address rather than client-supplied leftmost entry
+            return parts[-1]
+    return peer_host
 
 
 def _ip_key(request: Request, bucket: str, settings: Settings) -> str:

@@ -2,6 +2,7 @@ import secrets
 
 from app.core.config import Settings
 from app.providers.base import EmbeddingProvider, LLMProvider
+from app.rag.hybrid import rerank_hybrid_chunks
 from app.rag.vector_store import ChromaVectorStore, RetrievedChunk
 from app.security.prompt_guard import (
     ValidatedRAGOutput,
@@ -59,13 +60,20 @@ class RAGPipeline:
     ) -> list[RetrievedChunk]:
         query_vector = self.embedding_provider.embed_query(question)
         effective_top_k = top_k or self.settings.rag_top_k
-        chunks = self.vector_store.query_user_chunks(
+        candidate_k = max(effective_top_k * 4, 20)
+        candidates = self.vector_store.query_user_chunks(
             user_id=user_id,
             query_embedding=query_vector,
-            top_k=effective_top_k,
+            top_k=candidate_k,
             document_id=document_id,
-            similarity_threshold=self.settings.rag_similarity_threshold,
+            similarity_threshold=0.0,
             expected_embedding_model=self.embedding_provider.model_name,
+        )
+        chunks = rerank_hybrid_chunks(
+            question=question,
+            candidates=candidates,
+            top_k=effective_top_k,
+            similarity_threshold=self.settings.rag_similarity_threshold,
         )
         return self._trim_context_budget(chunks)
 
@@ -104,12 +112,43 @@ class RAGPipeline:
                 sources=[],
             )
 
-        user_prompt = self._build_user_prompt(question=question, chunks=retrieved_chunks)
+        alias_to_real_id: dict[str, str] = {}
+        real_to_alias: dict[str, str] = {}
+        aliased_chunks: list[RetrievedChunk] = []
+        for chunk in retrieved_chunks:
+            if chunk.document_id not in real_to_alias:
+                alias = f"doc-{len(real_to_alias) + 1}"
+                real_to_alias[chunk.document_id] = alias
+                alias_to_real_id[alias] = chunk.document_id
+            aliased_chunks.append(
+                RetrievedChunk(
+                    chunk_id=chunk.chunk_id,
+                    text=chunk.text,
+                    document_id=real_to_alias[chunk.document_id],
+                    document_name=chunk.document_name,
+                    page_number=chunk.page_number,
+                    chunk_index=chunk.chunk_index,
+                    similarity=chunk.similarity,
+                )
+            )
+
+        user_prompt = self._build_user_prompt(question=question, chunks=aliased_chunks)
         raw_response = self.llm_provider.generate_json(
             system_prompt=GROUNDED_SYSTEM_PROMPT,
             user_prompt=user_prompt,
         )
-        return validate_and_ground_llm_response(raw_response, retrieved_chunks)
+        validated = validate_and_ground_llm_response(raw_response, aliased_chunks)
+        if not validated.sources:
+            return validated
+        return ValidatedRAGOutput(
+            answer=validated.answer,
+            insufficient_context=validated.insufficient_context,
+            sources=[
+                src.model_copy(update={"document_id": alias_to_real_id[src.document_id]})
+                for src in validated.sources
+                if src.document_id in alias_to_real_id
+            ],
+        )
 
     def _trim_context_budget(self, chunks: list[RetrievedChunk]) -> list[RetrievedChunk]:
         selected: list[RetrievedChunk] = []

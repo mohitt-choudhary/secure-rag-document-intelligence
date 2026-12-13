@@ -134,13 +134,52 @@ class SentenceAwareChunker:
     def _split_into_units(self, text: str) -> list[str]:
         units: list[str] = []
         for paragraph in text.split("\n\n"):
-            para = " ".join(paragraph.splitlines()).strip()
-            if not para:
+            lines = [ln.strip() for ln in paragraph.splitlines() if ln.strip()]
+            if not lines:
                 continue
-            for sentence in _SENTENCE_SPLIT_RE.split(para):
-                sent = sentence.strip()
-                if sent:
-                    units.append(sent)
+            merged_blocks: list[str] = []
+            pending_heading: str | None = None
+            for line in lines:
+                is_short_heading = (
+                    len(line) <= 40
+                    and len(line.split()) <= 5
+                    and line[-1] not in ".!?:|"
+                    and not any(ch.isdigit() for ch in line)
+                    and line[0].isupper()
+                )
+                if (
+                    pending_heading is None
+                    and not (
+                        merged_blocks
+                        and not merged_blocks[-1].endswith((".", "!", "?", ":", "|"))
+                        and line[0].islower()
+                    )
+                    and is_short_heading
+                ):
+                    pending_heading = line
+                    continue
+
+                if pending_heading is not None:
+                    line = f"{pending_heading} {line}"
+                    pending_heading = None
+
+                if (
+                    merged_blocks
+                    and not merged_blocks[-1].endswith((".", "!", "?", ":", "|"))
+                    and line[0].islower()
+                ):
+                    merged_blocks[-1] = f"{merged_blocks[-1]} {line}"
+                else:
+                    merged_blocks.append(line)
+
+            if pending_heading is not None:
+                merged_blocks.append(pending_heading)
+
+            for block in merged_blocks:
+                for sentence in _SENTENCE_SPLIT_RE.split(block):
+                    sent = sentence.strip()
+                    if sent:
+                        units.append(sent)
         return units
 
     def _tail_overlap(self, text: str) -> str:

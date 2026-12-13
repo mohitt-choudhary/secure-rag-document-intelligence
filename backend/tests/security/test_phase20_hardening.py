@@ -17,8 +17,51 @@ from app.providers.embedding_providers import (
 )
 from app.providers.llm_providers import MockLLMProvider, OllamaLLMProvider
 from app.rag.vector_store import ChromaVectorStore
-from app.security.rate_limit import SlidingWindowRateLimiter, rate_limiter
+from app.security.rate_limit import SlidingWindowRateLimiter, extract_client_ip, rate_limiter
 from tests.conftest import make_pdf_bytes, register_user
+
+
+def _make_request(*, client_host: str, headers: dict[str, str] | None = None):
+    from starlette.requests import Request
+
+    raw_headers = [
+        (k.lower().encode("latin-1"), v.encode("latin-1"))
+        for k, v in (headers or {}).items()
+    ]
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/api/auth/login",
+        "headers": raw_headers,
+        "client": (client_host, 12345),
+        "scheme": "http",
+        "server": ("127.0.0.1", 8000),
+    }
+    return Request(scope)
+
+
+def test_extract_client_ip_proxy_trust_rules() -> None:
+    # Untrusted proxy flag -> always ignore forwarding headers even from loopback
+    req_loopback = _make_request(
+        client_host="127.0.0.1",
+        headers={"CF-Connecting-IP": "198.51.100.7", "X-Forwarded-For": "203.0.113.1, 198.51.100.8"},
+    )
+    assert extract_client_ip(req_loopback, trust_proxy_headers=False) == "127.0.0.1"
+
+    # Trusted proxy flag + loopback peer -> prefer CF-Connecting-IP, fallback to rightmost XFF
+    assert extract_client_ip(req_loopback, trust_proxy_headers=True) == "198.51.100.7"
+    req_xff = _make_request(
+        client_host="::1",
+        headers={"X-Forwarded-For": "1.2.3.4, 198.51.100.9"},
+    )
+    assert extract_client_ip(req_xff, trust_proxy_headers=True) == "198.51.100.9"
+
+    # Direct external peer -> NEVER trust forwarding headers even if trust_proxy_headers=True
+    req_external = _make_request(
+        client_host="192.0.2.55",
+        headers={"CF-Connecting-IP": "198.51.100.7", "X-Forwarded-For": "203.0.113.1"},
+    )
+    assert extract_client_ip(req_external, trust_proxy_headers=True) == "192.0.2.55"
 
 
 def test_rate_limiter_ignores_spoofed_x_forwarded_for_and_bounds_buckets(
@@ -102,13 +145,13 @@ def test_ready_endpoint_checks_ollama_connectivity_and_model_availability(
 
 
 def test_ollama_model_precedence_and_pooled_client_lifecycle() -> None:
-    s_default = Settings(llm_provider="ollama")
+    s_default = Settings(_env_file=None, llm_provider="ollama")
     assert s_default.llm_model == "qwen2.5:3b"
 
-    s_custom_ollama = Settings(llm_provider="ollama", ollama_model="gemma3:4b")
+    s_custom_ollama = Settings(_env_file=None, llm_provider="ollama", ollama_model="gemma3:4b")
     assert s_custom_ollama.llm_model == "gemma3:4b"
 
-    s_explicit_llm = Settings(llm_provider="ollama", llm_model="qwen2.5:latest")
+    s_explicit_llm = Settings(_env_file=None, llm_provider="ollama", llm_model="qwen2.5:latest")
     assert s_explicit_llm.llm_model == "qwen2.5:latest"
     assert s_explicit_llm.ollama_model == "qwen2.5:latest"
 

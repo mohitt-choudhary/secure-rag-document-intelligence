@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
+import os
 
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
@@ -28,6 +29,9 @@ async def lifespan(app: FastAPI):
     # Ensure tables exist for local SQLite quickstart; production uses Alembic migrations
     if settings.database_url.startswith("sqlite"):
         Base.metadata.create_all(bind=get_engine())
+
+    if settings.hf_home.strip():
+        os.environ.setdefault("HF_HOME", settings.hf_home.strip())
 
     if settings.warmup_local_models_on_startup and settings.embedding_provider == "local":
         try:

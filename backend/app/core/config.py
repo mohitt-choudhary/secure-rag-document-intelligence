@@ -102,6 +102,7 @@ class Settings(BaseSettings):
     embedding_max_retries: int = Field(default=2, ge=0, le=5)
     warmup_local_models_on_startup: bool = False
     warmup_timeout_seconds: float = Field(default=30.0, gt=0.0, le=120.0)
+    hf_home: str = ""
 
     # ChromaDB
     chroma_persist_directory: str = "./chroma_data"
@@ -110,10 +111,10 @@ class Settings(BaseSettings):
     # Upload & RAG Controls
     max_upload_size: int = Field(default=10 * 1024 * 1024, ge=1024, le=50 * 1024 * 1024)
     upload_temp_dir: str = "./uploads"
-    chunk_size: int = Field(default=1000, ge=100, le=8000)
-    chunk_overlap: int = Field(default=150, ge=0, le=2000)
+    chunk_size: int = Field(default=500, ge=100, le=8000)
+    chunk_overlap: int = Field(default=80, ge=0, le=2000)
     rag_top_k: int = Field(default=5, ge=1, le=20)
-    rag_similarity_threshold: float = Field(default=0.25, ge=0.0, le=1.0)
+    rag_similarity_threshold: float = Field(default=0.12, ge=0.0, le=1.0)
     rag_max_context_chars: int = Field(default=12000, ge=1000, le=60000)
 
     # CORS

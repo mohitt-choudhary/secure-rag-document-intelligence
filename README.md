@@ -16,9 +16,9 @@ Generic LLM chat interfaces hallucinate facts, mix tenant data when improperly i
 
 - **JWT Authentication & Ownership Isolation:** Secure `bcrypt` password hashing (SHA-256 pre-hashed to prevent 72-byte truncation), `PyJWT` access tokens, and user-scoped repository & vector queries.
 - **Hardened PDF Ingestion Pipeline:** Extension, MIME, magic-byte (`%PDF-`), size-limit, encrypted-PDF, empty-PDF, and scanned/OCR-needed checks via PyMuPDF (`pymupdf`), plus SHA-256 per-user deduplication.
-- **Sentence-Aware Page-Preserving Chunking:** Configurable chunk size and overlap preserving `user_id`, `document_id`, `document_name`, `page_number`, and `chunk_index`.
-- **Provider Abstractions:** Clean interfaces for **Local Ollama** (`qwen2.5:3b` via `/api/chat`), **Local Sentence Transformers** (`sentence-transformers/all-MiniLM-L6-v2`, 384-d), **Gemini** (`google-genai`), **OpenAI** (`openai`), and deterministic offline **Mock** providers—with zero paid API calls required in local mode.
-- **Persistent Vector Storage (ChromaDB):** Cosine-similarity retrieval strictly filtered by `user_id` (and optional `document_id`) with clean deletion when documents are removed.
+- **Heading- & Sentence-Aware Page-Preserving Chunking:** Preserves section/heading continuity and soft line wraps across configurable chunk sizes (`CHUNK_SIZE=500`, `CHUNK_OVERLAP=80`) with `user_id`, `document_id`, `document_name`, `page_number`, and `chunk_index` metadata.
+- **Provider Abstractions:** Clean interfaces for **Local Ollama** (`qwen2.5:3b` via `/api/chat` at `temperature=0.0`), **Local Sentence Transformers** (`sentence-transformers/all-MiniLM-L6-v2`, 384-d), **Gemini** (`google-genai`), **OpenAI** (`openai`), and deterministic offline **Mock** providers—with zero paid API calls required in local mode.
+- **Tenant-Scoped Hybrid Retrieval (ChromaDB + Lexical Reranking):** Cosine-similarity search strictly filtered by `user_id` (and optional `document_id`), combined with stopword-filtered lexical reranking and prompt-scoped `doc-N` citation aliasing so small local LLMs reliably cite supporting pages without dropping UUID characters.
 - **Grounded Answers & Prompt-Injection Defense:** Untrusted document excerpts are sanitized and wrapped inside XML boundaries, direct exfiltration attempts are blocked, and every returned citation (`document_id`, `document_name`, `page_number`) is verified against the actual retrieved chunks.
 - **Full-Stack SaaS Dashboard:** Responsive React + TypeScript + Tailwind CSS UI featuring Landing, Auth, KPI Dashboard, Drag-and-Drop PDF Upload, Searchable Library, Document Details, AI Chat with Source Citation Cards, Chat History, and Platform Readiness Settings.
 
@@ -38,9 +38,9 @@ Generic LLM chat interfaces hallucinate facts, mix tenant data when improperly i
             +------------------------------+        +--------------------------------+        +----------------------------+
             |   Security & Guardrails      |        |   Ingestion & RAG Pipeline     |        |   AI Provider Layer        |
             |  - bcrypt + PyJWT            |        |  - PyMuPDF page extractor      |        |  - Ollama (qwen2.5:3b)     |
-            |  - Magic-byte PDF checks     |        |  - SentenceAwareChunker        |        |  - Local MiniLM-L6-v2 384d |
-            |  - Prompt-injection guard    |        |  - ChromaDB user-scoped query  |        |  - Gemini / OpenAI / Mock  |
-            |  - Citation ground verifier  |        |  - Versioned collection safety |        |  - Retries + Dim checks    |
+            |  - Magic-byte PDF checks     |        |  - Heading/Sentence chunker    |        |  - Local MiniLM-L6-v2 384d |
+            |  - Prompt-injection guard    |        |  - Hybrid dense+lexical ranker |        |  - Gemini / OpenAI / Mock  |
+            |  - doc-N alias + verifier    |        |  - Versioned collection safety |        |  - Retries + Dim checks    |
             +--------------+---------------+        +---------------+----------------+        +----------------------------+
                            |                                        |
                            v                                        v
@@ -69,10 +69,10 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/DEPLOYMENT.md](docs/D
 
 1. **Upload & Validation:** Validates size limit, `.pdf` extension, MIME type, and `%PDF-` magic header; computes SHA-256 hash to prevent duplicate indexing.
 2. **Page-Level Extraction:** PyMuPDF extracts and normalizes text per 1-based page number, rejecting encrypted or scanned/image-only PDFs with an explicit OCR-required status.
-3. **Chunking:** `SentenceAwareChunker` builds overlapping chunks respecting paragraph/sentence boundaries and attaches `user_id`, `document_id`, `document_name`, `page_number`, and `chunk_index`.
+3. **Chunking:** `SentenceAwareChunker` builds overlapping chunks (`chunk_size=500`, `chunk_overlap=80`) preserving section headings, soft line wraps, and sentence boundaries while attaching `user_id`, `document_id`, `document_name`, `page_number`, and `chunk_index`.
 4. **Embedding & Storage:** Batched embeddings are dimension-validated and persisted in ChromaDB. On failure, partial vectors are cleaned up and the document is marked `failed`.
-5. **User-Scoped Retrieval:** User questions are embedded with the same model and queried against ChromaDB with `{"user_id": {"$eq": user_id}}` (plus `document_id` when scoped).
-6. **Grounded Generation & Verification:** Retrieved chunks are sanitized, placed inside `<untrusted_document_excerpts>`, and sent to the LLM requesting structured JSON. The backend validates all citations against retrieved chunks and flags `insufficient_context` if evidence is missing.
+5. **Hybrid User-Scoped Retrieval:** User questions are embedded with the same model and queried against ChromaDB strictly filtered by `{"user_id": {"$eq": user_id}}` (plus `document_id` when scoped). Candidates are reranked via hybrid dense cosine + lexical keyword overlap (`rag_similarity_threshold=0.12`), pruning low-signal distractors while preserving insufficient-context rejection for unrelated questions.
+6. **Grounded Generation & Verification:** Retrieved chunks are sanitized, wrapped with prompt-scoped `doc-N` aliases inside `<untrusted_document_excerpts>`, and sent to the LLM (`temperature=0.0` for Ollama). The backend validates every citation against retrieved chunks, restores verified document UUIDs, and flags `insufficient_context` if evidence is missing.
 
 ---
 
@@ -154,12 +154,43 @@ docker compose up --build
 
 ---
 
+## Environment Variables
+
+See [.env.example](.env.example) for a complete template with safe placeholders (never commit `.env` files or real credentials):
+
+| Variable | Default / Example | Purpose |
+|---|---|---|
+| `ENVIRONMENT` | `development` / `production` | Controls strict production startup checks and HSTS/docs disabling |
+| `DATABASE_URL` | `postgresql+psycopg://postgres:<pass>@localhost:5432/secure_rag` | PostgreSQL connection string (`postgresql://` auto-normalized) |
+| `JWT_SECRET_KEY` | `<32+ char random secret>` | Signing secret for JWT access tokens |
+| `LLM_PROVIDER` | `ollama` (`gemini` \| `openai` \| `mock`) | Active chat generation provider |
+| `OLLAMA_BASE_URL` | `http://127.0.0.1:11434` | Local Ollama server base URL |
+| `OLLAMA_MODEL` | `qwen2.5:3b` | Ollama model checked by `/ready` and used for JSON generation |
+| `EMBEDDING_PROVIDER` | `local` (`gemini` \| `openai` \| `mock`) | Active embedding provider |
+| `EMBEDDING_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Embedding model kept consistent across indexing & queries |
+| `EMBEDDING_DIMENSIONS` | `384` | Expected vector dimension validated on every batch |
+| `WARMUP_LOCAL_MODELS_ON_STARTUP` | `false` (`true` in production) | Preloads local embedding weights during lifespan startup |
+| `HF_HOME` | `~/.cache/huggingface` (or `/var/data/hf_cache`) | Persistent HuggingFace model cache path |
+| `CHROMA_PERSIST_DIRECTORY` | `./chroma_data` | Persistent disk path for ChromaDB |
+| `CHROMA_COLLECTION_NAME` | `document_chunks` | Base name auto-versioned per embedding model/dimension |
+| `CHUNK_SIZE` / `CHUNK_OVERLAP` | `500` / `80` | Character chunk size and overlap for PDF ingestion |
+| `RAG_TOP_K` / `RAG_SIMILARITY_THRESHOLD` | `5` / `0.12` | Max retrieved chunks and base cosine threshold for hybrid ranker |
+| `FRONTEND_ORIGIN` | `http://localhost:5173` | Exact allowed CORS origin(s) for the React SPA |
+| `TRUST_PROXY_HEADERS` | `false` (`true` behind trusted proxy) | Enables loopback `CF-Connecting-IP` / `X-Forwarded-For` parsing |
+| `VITE_API_BASE_URL` | `http://localhost:8000` | Frontend build-time API URL (in `frontend/.env` / Vercel) |
+
+---
+
 ## Testing Instructions
 
 ### Backend Tests (Unit, Integration, Security)
 ```bash
 cd backend
 python -m pytest -v
+```
+To run live PostgreSQL integration tests alongside the suite (with PostgreSQL running):
+```bash
+RUN_POSTGRES_TESTS=1 python -m pytest -v
 ```
 To run optional live Gemini provider connectivity tests:
 ```bash
@@ -193,7 +224,7 @@ See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for full GitHub, Render (FastAPI + 
 
 - **OCR for Scanned PDFs:** Image-only/scanned PDFs are intentionally rejected with an `OCR required` failure status; integrating Tesseract or cloud document OCR is a natural next step.
 - **Background Worker Queue:** Ingestion runs synchronously per request (ideal up to ~10 MB PDFs without unnecessary queue infrastructure); large batch uploads can be moved to Celery/RQ workers if needed.
-- **Hybrid Search & Reranking:** Adding BM25 lexical scoring + cross-encoder reranking alongside ChromaDB dense retrieval can further improve precision on exact IDs and tables.
+- **Cross-Encoder Reranking:** Adding an optional neural cross-encoder reranker on top of the built-in hybrid dense + lexical ranker can further improve precision on complex multi-document tables.
 - **Multi-Modal / Table Extraction:** Enhancing PyMuPDF extraction with structured table markdown formatting for financial statements.
 
 ---
